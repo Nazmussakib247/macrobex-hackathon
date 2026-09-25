@@ -51,6 +51,11 @@ export const ChallengeBar: React.FC = () => {
     setTimeout(() => setTestResult(null), 6000);
   };
 
+  const handleRoleSwitch = async () => {
+    const nextRole = await toggleRole();
+    navigate(nextRole === 'admin' ? '/admin' : '/');
+  };
+
   return (
     <aside aria-label="Evaluator Toolbar" className="bg-slate-900 border-b border-cyan-500/30 text-xs shadow-lg sticky top-0 z-40 backdrop-blur-md">
       <div className="max-w-7xl mx-auto px-3 sm:px-4 py-1.5 flex items-center justify-between">
@@ -155,7 +160,7 @@ export const ChallengeBar: React.FC = () => {
             </button>
 
             <button
-              onClick={toggleRole}
+              onClick={handleRoleSwitch}
               className="bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded px-2 py-1 flex items-center gap-1 cursor-pointer"
             >
               <UserCheck className="w-3 h-3 text-indigo-400" />

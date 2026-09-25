@@ -10,6 +10,8 @@ export const isSupabaseConfigured = Boolean(
   !supabaseUrl.includes('placeholder')
 );
 
+// A browser client may only use the publishable/anon key. Service-role keys are
+// server secrets and must never be placed in VITE_ variables or frontend code.
 export const supabase: SupabaseClient | null = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseKey, {
       auth: {

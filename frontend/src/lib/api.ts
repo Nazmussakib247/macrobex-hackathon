@@ -136,6 +136,74 @@ function logAuditEvent(
   return audit;
 }
 
+function requireSupabase() {
+  if (!supabase) throw new Error('Supabase is not configured. The local demonstration fallback is active.');
+  return supabase;
+}
+
+function throwIfSupabaseError(error: { message: string } | null) {
+  if (error) throw new Error(error.message);
+}
+
+function mapProfile(row: Record<string, any>): Profile {
+  return {
+    id: row.id,
+    email: row.email,
+    full_name: row.full_name,
+    role: row.role,
+    account_status: row.account_status,
+    verification_status: row.verification_status,
+    phone: row.phone || undefined,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function mapWallet(row: Record<string, any>): Wallet {
+  return {
+    id: row.id,
+    user_id: row.user_id,
+    total_balance: Number(row.total_balance),
+    reserved_balance: Number(row.reserved_balance),
+    available_balance: Number(row.available_balance),
+    currency: row.currency,
+    account_type: row.account_type,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function mapTransaction(row: Record<string, any>): Transaction {
+  return { ...row, amount: Number(row.amount) } as Transaction;
+}
+
+function mapTrade(row: Record<string, any>, asset?: Asset): Trade {
+  return {
+    ...row,
+    asset_symbol: asset?.symbol || row.asset_symbol || row.asset_id,
+    asset_name: asset?.name || row.asset_name || row.asset_id,
+    quantity: Number(row.quantity),
+    entry_price: Number(row.entry_price),
+    closing_price: row.closing_price === null ? null : Number(row.closing_price),
+    profit_loss: Number(row.profit_loss),
+    reserved_amount: Number(row.reserved_amount),
+  } as Trade;
+}
+
+function mapDeposit(row: Record<string, any>, profile: Profile): Deposit {
+  return {
+    ...row,
+    amount: Number(row.amount),
+    submitted_amount: Number(row.submitted_amount),
+    user_email: profile.email,
+    user_name: profile.full_name,
+  } as Deposit;
+}
+
+function mapWithdrawal(row: Record<string, any>, profile: Profile): Withdrawal {
+  return { ...row, amount: Number(row.amount), user_email: profile.email, user_name: profile.full_name } as Withdrawal;
+}
+
 // ==========================================
 // API CLIENT IMPLEMENTATION
 // ==========================================
@@ -164,25 +232,37 @@ export const api = {
 
   // AUTH
   auth: {
-    login: async (email: string, _password?: string) => {
-      // If Supabase configured, attempt auth
+    login: async (email: string, password?: string) => {
       if (isSupabaseConfigured && supabase) {
-        try {
-          const res = await supabase.auth.signInWithPassword({ email, password: _password || 'password123' });
-          if (!res.error && res.data.user) {
-            const profile = state.profiles.find(p => p.email.toLowerCase() === email.toLowerCase());
-            return { user: profile || state.profiles[0], session: res.data.session };
-          }
-        } catch (e) {
-          console.warn('Supabase auth fallback to mock', e);
-        }
+        const client = requireSupabase();
+        const res = await client.auth.signInWithPassword({ email, password: password || '' });
+        throwIfSupabaseError(res.error);
+        if (!res.data.user || !res.data.session) throw new Error('Unable to establish an authenticated session.');
+        const profile = await api.profile.get(res.data.user.id);
+        return { user: profile, session: res.data.session };
       }
       const profile = state.profiles.find(p => p.email.toLowerCase() === email.toLowerCase()) || state.profiles[0];
       logAuditEvent(profile.id, profile.email, profile.role, 'LOGIN', 'user', profile.id);
       return { user: profile, session: { token: `mock_jwt_${profile.id}` } };
     },
 
-    register: async (email: string, full_name: string) => {
+    register: async (email: string, full_name: string, password?: string) => {
+      if (isSupabaseConfigured && supabase) {
+        if (!password || password.length < 8) throw new Error('Password must contain at least 8 characters.');
+        const client = requireSupabase();
+        const res = await client.auth.signUp({
+          email,
+          password,
+          options: { data: { full_name } },
+        });
+        throwIfSupabaseError(res.error);
+        if (!res.data.user) throw new Error('Registration did not return a user.');
+        return {
+          user_id: res.data.user.id,
+          message: res.data.session ? 'Registration successful' : 'Check your email to confirm your account, then sign in.',
+          requires_email_confirmation: !res.data.session,
+        };
+      }
       const existing = state.profiles.find(p => p.email.toLowerCase() === email.toLowerCase());
       if (existing) {
         throw new Error('Email already registered');
@@ -223,18 +303,42 @@ export const api = {
       };
       logAuditEvent(newId, email, 'user', 'USER_REGISTERED', 'user', newId, null, newProfile);
       saveState();
-      return { user_id: newId, message: 'Registration successful' };
+      return { user_id: newId, message: 'Registration successful', requires_email_confirmation: false };
+    },
+    logout: async () => {
+      if (isSupabaseConfigured && supabase) {
+        const { error } = await requireSupabase().auth.signOut();
+        throwIfSupabaseError(error);
+      }
+    },
+    getSession: async () => {
+      if (!isSupabaseConfigured || !supabase) return null;
+      const { data, error } = await requireSupabase().auth.getSession();
+      throwIfSupabaseError(error);
+      return data.session;
     },
   },
 
   // PROFILE
   profile: {
     get: async (userId: string): Promise<Profile> => {
+      if (isSupabaseConfigured && supabase) {
+        const { data, error } = await requireSupabase().from('profiles').select('*').eq('id', userId).single();
+        throwIfSupabaseError(error);
+        return mapProfile(data);
+      }
       const p = state.profiles.find(x => x.id === userId);
       if (!p) throw new Error('Profile not found');
       return p;
     },
     update: async (userId: string, data: Partial<Profile>): Promise<Profile> => {
+      if (isSupabaseConfigured && supabase) {
+        const allowed = { full_name: data.full_name, phone: data.phone };
+        const { data: updated, error } = await requireSupabase()
+          .from('profiles').update(allowed).eq('id', userId).select('*').single();
+        throwIfSupabaseError(error);
+        return mapProfile(updated);
+      }
       const idx = state.profiles.findIndex(x => x.id === userId);
       if (idx === -1) throw new Error('Profile not found');
       const prev = { ...state.profiles[idx] };
@@ -279,6 +383,12 @@ export const api = {
   // WALLET (Challenge Case 1: Total = 10,000, Reserved = 3,000, Available = 7,000)
   wallet: {
     get: async (userId: string, mode: AccountMode = 'main'): Promise<Wallet> => {
+      if (isSupabaseConfigured && supabase) {
+        const { data, error } = await requireSupabase()
+          .from('wallets').select('*').eq('user_id', userId).eq('account_type', mode).single();
+        throwIfSupabaseError(error);
+        return mapWallet(data);
+      }
       const userWallets = state.wallets[userId] || state.wallets['usr_tariq_01'];
       const w = userWallets[mode];
       // Available is dynamically computed: Total - Reserved
@@ -287,6 +397,27 @@ export const api = {
     },
 
     getReservedBreakdown: async (userId: string): Promise<ReservedBalanceItem[]> => {
+      if (isSupabaseConfigured && supabase) {
+        const client = requireSupabase();
+        const [{ data: trades, error: tradesError }, { data: withdrawals, error: withdrawalsError }] = await Promise.all([
+          client.from('trades').select('id, asset_id, quantity, entry_price, reserved_amount, opened_at').eq('user_id', userId).eq('account_type', 'main').eq('status', 'open'),
+          client.from('withdrawals').select('id, amount, destination_reference, created_at').eq('user_id', userId).eq('account_type', 'main').eq('status', 'pending'),
+        ]);
+        throwIfSupabaseError(tradesError);
+        throwIfSupabaseError(withdrawalsError);
+        return [
+          ...(trades || []).map((trade: Record<string, any>) => ({
+            id: `trade-${trade.id}`, type: 'trade_margin' as const, reference: trade.id,
+            title: `${trade.asset_id} Open Margin Hold`, amount: Number(trade.reserved_amount), created_at: trade.opened_at,
+            details: `Order of ${trade.quantity} @ ${trade.entry_price} BDT`,
+          })),
+          ...(withdrawals || []).map((withdrawal: Record<string, any>) => ({
+            id: `withdrawal-${withdrawal.id}`, type: 'pending_withdrawal' as const, reference: withdrawal.id,
+            title: 'Pending Withdrawal Hold', amount: Number(withdrawal.amount), created_at: withdrawal.created_at,
+            details: `Payout hold to ${withdrawal.destination_reference}`,
+          })),
+        ];
+      }
       // Returns itemized reservation items for evidence
       if (userId === 'usr_tariq_01') {
         return state.reservedItems;
@@ -295,6 +426,12 @@ export const api = {
     },
 
     getTransactions: async (userId: string, mode: AccountMode = 'main'): Promise<Transaction[]> => {
+      if (isSupabaseConfigured && supabase) {
+        const { data, error } = await requireSupabase()
+          .from('transactions').select('*').eq('user_id', userId).eq('account_type', mode).order('created_at', { ascending: false });
+        throwIfSupabaseError(error);
+        return (data || []).map(mapTransaction);
+      }
       return state.transactions.filter(t => t.user_id === userId && t.account_type === mode);
     },
   },
@@ -308,6 +445,19 @@ export const api = {
       quantity: number,
       mode: AccountMode = 'main'
     ): Promise<Trade> => {
+      if (isSupabaseConfigured && supabase) {
+        const asset = state.assets.find(a => a.id === assetId);
+        if (!asset) throw new Error('Asset not found');
+        const { data, error } = await requireSupabase().rpc('open_simulated_trade', {
+          p_asset_id: assetId,
+          p_side: side,
+          p_quantity: quantity,
+          p_account_type: mode,
+          p_idempotency_key: `trade_reservation_${crypto.randomUUID()}`,
+        });
+        throwIfSupabaseError(error);
+        return mapTrade(data, asset);
+      }
       const asset = state.assets.find(a => a.id === assetId);
       if (!asset) throw new Error('Asset not found');
       if (!asset.is_active) throw new Error('Asset is currently suspended from trading');
@@ -398,10 +548,29 @@ export const api = {
     },
 
     list: async (userId: string, mode: AccountMode = 'main'): Promise<Trade[]> => {
+      if (isSupabaseConfigured && supabase) {
+        const { data, error } = await requireSupabase()
+          .from('trades').select('*').eq('user_id', userId).eq('account_type', mode).order('opened_at', { ascending: false });
+        throwIfSupabaseError(error);
+        return (data || []).map((trade: Record<string, any>) => mapTrade(trade, state.assets.find(a => a.id === trade.asset_id)));
+      }
       return state.trades.filter(t => t.user_id === userId && t.account_type === mode);
     },
 
     close: async (tradeId: string, userId: string): Promise<Trade> => {
+      if (isSupabaseConfigured && supabase) {
+        const existing = await api.trades.list(userId, 'main').then(trades => trades.find(trade => trade.id === tradeId))
+          || await api.trades.list(userId, 'demo').then(trades => trades.find(trade => trade.id === tradeId));
+        if (!existing) throw new Error('Trade not found');
+        const asset = state.assets.find(a => a.id === existing.asset_id);
+        const closingPrice = asset?.current_price || existing.entry_price;
+        const { data, error } = await requireSupabase().rpc('close_simulated_trade', {
+          p_trade_id: tradeId,
+          p_closing_price: closingPrice,
+        });
+        throwIfSupabaseError(error);
+        return mapTrade(data, asset);
+      }
       const trade = state.trades.find(t => t.id === tradeId);
       if (!trade) throw new Error('Trade not found');
       if (trade.status !== 'open') throw new Error('Trade is already closed');
@@ -485,6 +654,17 @@ export const api = {
       payment_method: 'bkash' | 'nagad' | 'rocket' | 'bank_transfer',
       evidence_url: string = ''
     ): Promise<Deposit> => {
+      if (isSupabaseConfigured && supabase) {
+        const profile = await api.profile.get(userId);
+        const { data, error } = await requireSupabase().rpc('submit_deposit', {
+          p_amount: amount,
+          p_payment_reference: payment_reference,
+          p_payment_method: payment_method,
+          p_evidence_url: evidence_url,
+        });
+        throwIfSupabaseError(error);
+        return mapDeposit(data, profile);
+      }
       const user = state.profiles.find(p => p.id === userId) || state.profiles[0];
 
       // DUPLICATE PAYMENT REFERENCE DETECTION
@@ -538,6 +718,12 @@ export const api = {
     },
 
     list: async (userId: string): Promise<Deposit[]> => {
+      if (isSupabaseConfigured && supabase) {
+        const profile = await api.profile.get(userId);
+        const { data, error } = await requireSupabase().from('deposits').select('*').eq('user_id', userId).order('created_at', { ascending: false });
+        throwIfSupabaseError(error);
+        return (data || []).map((deposit: Record<string, any>) => mapDeposit(deposit, profile));
+      }
       return state.deposits.filter(d => d.user_id === userId);
     },
   },
@@ -551,6 +737,18 @@ export const api = {
       payment_method: 'bkash' | 'nagad' | 'rocket' | 'bank_transfer' = 'bkash',
       mode: AccountMode = 'main'
     ): Promise<Withdrawal> => {
+      if (isSupabaseConfigured && supabase) {
+        const profile = await api.profile.get(userId);
+        const { data, error } = await requireSupabase().rpc('request_withdrawal', {
+          p_amount: amount,
+          p_destination_reference: destination_reference,
+          p_payment_method: payment_method,
+          p_account_type: mode,
+          p_idempotency_key: `withdrawal_request_${crypto.randomUUID()}`,
+        });
+        throwIfSupabaseError(error);
+        return mapWithdrawal(data, profile);
+      }
       const userWallets = state.wallets[userId] || state.wallets['usr_tariq_01'];
       const wallet = userWallets[mode];
       const available = wallet.total_balance - wallet.reserved_balance;
@@ -612,6 +810,13 @@ export const api = {
     },
 
     list: async (userId: string, mode: AccountMode = 'main'): Promise<Withdrawal[]> => {
+      if (isSupabaseConfigured && supabase) {
+        const profile = await api.profile.get(userId);
+        const { data, error } = await requireSupabase()
+          .from('withdrawals').select('*').eq('user_id', userId).eq('account_type', mode).order('created_at', { ascending: false });
+        throwIfSupabaseError(error);
+        return (data || []).map((withdrawal: Record<string, any>) => mapWithdrawal(withdrawal, profile));
+      }
       return state.withdrawals.filter(w => w.user_id === userId && w.account_type === mode);
     },
   },

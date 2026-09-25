@@ -3,12 +3,14 @@ import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { Input } from '../../components/common/Input';
 import { Button } from '../../components/common/Button';
-import { Mail, User, CheckCircle2 } from 'lucide-react';
+import { Mail, User, CheckCircle2, Lock } from 'lucide-react';
 
 export const RegisterPage: React.FC = () => {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [confirmationNeeded, setConfirmationNeeded] = useState(false);
   const { register, isLoading } = useAuth();
   const navigate = useNavigate();
 
@@ -16,8 +18,12 @@ export const RegisterPage: React.FC = () => {
     e.preventDefault();
     setError(null);
     try {
-      await register(email, fullName);
-      navigate('/');
+      const result = await register(email, fullName, password);
+      if (result.requiresEmailConfirmation) {
+        setConfirmationNeeded(true);
+      } else {
+        navigate('/');
+      }
     } catch (err: any) {
       setError(err.message || 'Registration failed');
     }
@@ -38,6 +44,12 @@ export const RegisterPage: React.FC = () => {
         </div>
       )}
 
+      {confirmationNeeded && (
+        <div className="p-3 bg-cyan-500/10 border border-cyan-500/30 text-cyan-200 text-xs rounded-lg">
+          Check your email to confirm this account, then return here to sign in.
+        </div>
+      )}
+
       <form onSubmit={handleSubmit} className="space-y-4">
         <Input
           label="Full Legal Name"
@@ -47,6 +59,17 @@ export const RegisterPage: React.FC = () => {
           placeholder="e.g. Nazmul Sakib"
           required
           leftAddon={<User className="w-4 h-4" />}
+        />
+
+        <Input
+          label="Password"
+          type="password"
+          value={password}
+          onChange={e => setPassword(e.target.value)}
+          placeholder="At least 8 characters"
+          minLength={8}
+          required
+          leftAddon={<Lock className="w-4 h-4" />}
         />
 
         <Input

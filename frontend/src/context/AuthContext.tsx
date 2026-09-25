@@ -1,6 +1,8 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { Profile, AccountMode, UserRole } from '../types';
 import { api } from '../lib/api';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { INITIAL_PROFILES } from '../lib/mockData';
 
 interface AuthContextType {
   user: Profile | null;
@@ -8,11 +10,11 @@ interface AuthContextType {
   mode: AccountMode;
   isLoading: boolean;
   login: (email: string, password?: string) => Promise<void>;
-  register: (email: string, fullName: string) => Promise<void>;
-  logout: () => void;
+  register: (email: string, fullName: string, password: string) => Promise<{ requiresEmailConfirmation: boolean }>;
+  logout: () => Promise<void>;
   setMode: (mode: AccountMode) => void;
   switchUser: (userId: string) => Promise<void>;
-  toggleRole: () => void;
+  toggleRole: () => Promise<UserRole>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -25,9 +27,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   useEffect(() => {
-    // Initial load: default to Tariq Hasan (Demo User for Case 1)
     const initAuth = async () => {
       try {
+        if (isSupabaseConfigured && supabase) {
+          const session = await api.auth.getSession();
+          if (session?.user) {
+            setUser(await api.profile.get(session.user.id));
+          }
+          return;
+        }
+        // The seeded user is retained only for the offline challenge demonstration.
         const savedUserId = localStorage.getItem('macrobex_active_user_id') || 'usr_tariq_01';
         const profile = await api.profile.get(savedUserId);
         setUser(profile);
@@ -38,6 +47,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     };
     initAuth();
+    if (!isSupabaseConfigured || !supabase) return;
+    const { data: listener } = supabase.auth.onAuthStateChange(async (_event, session) => {
+      if (!session?.user) {
+        setUser(null);
+        return;
+      }
+      try {
+        setUser(await api.profile.get(session.user.id));
+      } catch (error) {
+        console.error('Failed to load authenticated profile', error);
+      }
+    });
+    return () => listener.subscription.unsubscribe();
   }, []);
 
   const setMode = (newMode: AccountMode) => {
@@ -56,19 +78,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const register = async (email: string, fullName: string) => {
+  const register = async (email: string, fullName: string, password: string) => {
     setIsLoading(true);
     try {
-      const res = await api.auth.register(email, fullName);
+      const res = await api.auth.register(email, fullName, password);
+      if (res.requires_email_confirmation) return { requiresEmailConfirmation: true };
       const profile = await api.profile.get(res.user_id);
       setUser(profile);
       localStorage.setItem('macrobex_active_user_id', profile.id);
+      return { requiresEmailConfirmation: false };
     } finally {
       setIsLoading(false);
     }
   };
 
-  const logout = () => {
+  const logout = async () => {
+    await api.auth.logout();
     setUser(null);
     localStorage.removeItem('macrobex_active_user_id');
   };
@@ -84,13 +109,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const toggleRole = () => {
-    if (!user) return;
-    if (user.role === 'admin') {
-      switchUser('usr_tariq_01');
-    } else {
-      switchUser('usr_admin_00');
-    }
+  const toggleRole = async (): Promise<UserRole> => {
+    const nextRole: UserRole = user?.role === 'admin' ? 'user' : 'admin';
+
+    // This is only the evaluator's local scenario switch. It deliberately uses
+    // seeded identities rather than changing a real Supabase session or role;
+    // server/database authorization remains authoritative for real operations.
+    const nextUser = INITIAL_PROFILES.find(profile => profile.role === nextRole);
+    if (!nextUser) throw new Error(`Evaluator ${nextRole} profile is unavailable`);
+
+    setUser(nextUser);
+    localStorage.setItem('macrobex_active_user_id', nextUser.id);
+    return nextRole;
   };
 
   return (

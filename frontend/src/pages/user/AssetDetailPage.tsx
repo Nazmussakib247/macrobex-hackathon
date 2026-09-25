@@ -4,7 +4,9 @@ import { useMarket } from '../../context/MarketContext';
 import { Card } from '../../components/common/Card';
 import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
+import { CandlestickChart } from '../../components/charts/CandlestickChart';
 import { formatCurrency } from '../../lib/utils';
+import { generateSyntheticCandles, type ChartTimeframe } from '../../lib/marketData';
 import {
   ArrowLeft,
   TrendingUp,
@@ -19,7 +21,7 @@ import {
 export const AssetDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const { assets, marketStatus, setActiveAsset } = useMarket();
-  const [timeframe, setTimeframe] = useState<'1H' | '1D' | '1W' | '1M'>('1D');
+  const [timeframe, setTimeframe] = useState<ChartTimeframe>('1D');
   const navigate = useNavigate();
 
   const asset = assets.find(a => a.id === id) || assets[0];
@@ -43,16 +45,7 @@ export const AssetDetailPage: React.FC = () => {
   const sparkline = asset.sparkline || [asset.current_price * 0.98, asset.current_price * 1.01, asset.current_price];
   const minPrice = Math.min(...sparkline);
   const maxPrice = Math.max(...sparkline);
-  const priceRange = maxPrice - minPrice || 1;
-
-  // Render responsive SVG line chart
-  const svgPoints = sparkline
-    .map((val, idx) => {
-      const x = (idx / (sparkline.length - 1)) * 500;
-      const y = 140 - ((val - minPrice) / priceRange) * 110;
-      return `${x},${y}`;
-    })
-    .join(' ');
+  const candles = generateSyntheticCandles(sparkline, timeframe);
 
   return (
     <div className="space-y-6">
@@ -110,7 +103,7 @@ export const AssetDetailPage: React.FC = () => {
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs text-slate-400">
             <BarChart3 className="w-4 h-4 text-cyan-400" />
-            <span className="font-semibold text-slate-200">Simulated Price Trajectory</span>
+            <span className="font-semibold text-slate-200">Simulated Candlestick Chart</span>
           </div>
 
           <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800 text-xs">
@@ -128,33 +121,8 @@ export const AssetDetailPage: React.FC = () => {
           </div>
         </div>
 
-        {/* SVG Chart Line */}
-        <div className="w-full h-48 sm:h-64 bg-slate-950/80 rounded-xl p-3 border border-slate-800/80 relative flex items-center justify-center overflow-hidden">
-          <svg className="w-full h-full overflow-visible" viewBox="0 0 500 150" preserveAspectRatio="none">
-            <defs>
-              <linearGradient id="chartGradient" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={isPos ? '#10b981' : '#f43f5e'} stopOpacity="0.3" />
-                <stop offset="100%" stopColor={isPos ? '#10b981' : '#f43f5e'} stopOpacity="0.0" />
-              </linearGradient>
-            </defs>
-
-            {/* Area */}
-            <polygon
-              points={`0,150 ${svgPoints} 500,150`}
-              fill="url(#chartGradient)"
-            />
-
-            {/* Line */}
-            <polyline
-              fill="none"
-              stroke={isPos ? '#34d399' : '#fb7185'}
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              points={svgPoints}
-            />
-          </svg>
-
+        <div className="relative">
+          <CandlestickChart data={candles} />
           <div className="absolute top-3 left-3 text-[10px] font-mono text-slate-400">
             High: {formatCurrency(maxPrice)}
           </div>

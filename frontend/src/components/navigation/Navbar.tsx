@@ -195,8 +195,8 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenAiAssistant }) => {
                 )}
 
                 <button
-                  onClick={() => {
-                    logout();
+                  onClick={async () => {
+                    await logout();
                     navigate('/login');
                   }}
                   className="w-full flex items-center gap-2 px-3.5 py-2 text-rose-400 hover:text-rose-300 hover:bg-rose-950/20 transition border-t border-slate-800 text-left cursor-pointer"
